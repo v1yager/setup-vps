@@ -1,64 +1,127 @@
-#!/bin/bash
-set -eu
+#!/usr/bin/env bash
 
-if [ "$(id -u)" -ne 0 ]; then
-  echo "Нужен root" >&2
+set -Eeuo pipefail
+
+# Administrator verification
+if [[ $EUID -ne 0 ]]; then
+  echo "Run the script as root!"
   exit 1
 fi
 
-export DEBIAN_FRONTEND=noninteractive
+# OS check
+if [[ ! -f /etc/os-release ]]; then
+  echo "Unable to determine the OS!"
+  exit 1
+fi
+
+source /etc/os-release
+
+if [[ "$ID" != "ubuntu" && "$ID" != "debian" ]]; then
+  echo "Only Ubuntu and Debian are supported!"
+  exit 1
+fi
 
 USERNAME="krypt1n"
-PASSWORD="tjoBVy"
+USER_HOME="$(getent passwd "$USERNAME" | cut -d: -f6)"
 
-# --- root-часть ---
-apt update
-apt upgrade -y
-apt install -y software-properties-common build-essential curl git
+if [[ -z "$USER_HOME" || ! -d "$USER_HOME" ]]; then
+  echo "User not found or home directory missing"
+  exit 1
+fi
 
-apt-add-repository -y ppa:fish-shell/release-4
-apt update
-apt install -y fish
+run_as_user() {
+  runuser -u "$USERNAME" -- \
+    env HOME="$USER_HOME" \
+    USER="$USERNAME" \
+    LOGNAME="$USERNAME" \
+    "$@"
+}
 
-adduser --disabled-password --gecos "" "$USERNAME"
-echo "$USERNAME:$PASSWORD" | chpasswd
-usermod -aG sudo "$USERNAME"
-usermod -s "$(command -v fish)" "$USERNAME"
+silent() {
+  "$@" >/dev/null || {
+    echo "Ошибка выполнения: $*" >&2
+    return 1
+  }
+}
 
-mkdir -p "/home/$USERNAME/.config/fish"
-echo 'set -g fish_greeting' >> "/home/$USERNAME/.config/fish/config.fish"
-chown -R "$USERNAME":"$USERNAME" "/home/$USERNAME/.config"
+# Logging
+LOG_FILE="/var/log/vps-setup.log"
+exec > >(tee -a "$LOG_FILE") 2>&1
 
-# --- пользовательская часть ---
-cat > /tmp/user-setup.sh <<'EOF'
-#!/bin/sh
-set -eu
+install_fish() {
+  echo "Install Fish..."
 
-# Homebrew
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  silent apt update
+  silent apt install -y fish
 
-# bash
-echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv bash)"' >> "$HOME/.bashrc"
+  FISH_PATH="$(command -v fish)"
 
-# fish
-echo '/home/linuxbrew/.linuxbrew/bin/brew shellenv fish | source' >> "$HOME/.config/fish/config.fish"
+  if ! grep -Fxq "$FISH_PATH" /etc/shells; then
+    echo "$FISH_PATH" >> /etc/shells
+  fi
 
-# Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-. "$HOME/.cargo/env"
-rustup component add rust-analyzer
+  chsh -s "$FISH_PATH" "$USERNAME"
+}
 
-# Neovim
-brew install neovim
+install_homebrew() {
+  echo "Install Homebrew..."
 
-# LazyVim config
-rm -rf "$HOME/.config/nvim"
-git clone https://github.com/v1yager/neovim-config.git "$HOME/.config/nvim"
-EOF
+  if ! run_as_user bash -c \
+    'command -v brew >/dev/null 2>&1'; then
 
-chmod +x /tmp/user-setup.sh
-chown "$USERNAME":"$USERNAME" /tmp/user-setup.sh
+    silent run_as_user bash -c \
+      'NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+  fi
+}
 
-runuser -l "$USERNAME" -c "sh /tmp/user-setup.sh"
+configure_homebrew() {
+  echo "Configure Homebrew..."
 
-rm -f /tmp/user-setup.sh
+  run_as_user mkdir -p "$USER_HOME/.config/fish"
+
+  run_as_user fish -c \
+    'fish_add_path /home/linuxbrew/.linuxbrew/bin /home/linuxbrew/.linuxbrew/sbin'
+
+  run_as_user fish -c \
+    'echo "eval (/home/linuxbrew/.linuxbrew/bin/brew shellenv)" >> ~/.config/fish/config.fish'
+}
+
+install_rust() {
+  echo "Install Rust..."
+
+  if [[ ! -x "$USER_HOME/.cargo/bin/rustup" ]]; then
+    silent run_as_user bash -c \
+      'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'
+  fi
+
+  run_as_user fish -c \
+    'fish_add_path ~/.cargo/bin'
+
+  silent run_as_user "$USER_HOME/.cargo/bin/rustup" component add rust-analyzer
+}
+
+install_neovim() {
+  echo "Install Neovim..."
+
+  silent run_as_user /home/linuxbrew/.linuxbrew/bin/brew install neovim
+
+  if [[ ! -d "$USER_HOME/.config/nvim" ]]; then
+    silent run_as_user git clone \
+      https://github.com/v1yager/neovim-config.git \
+      "$USER_HOME/.config/nvim"
+  fi
+}
+
+main() {
+    echo "=== Begin setup VPS ==="
+
+    install_fish
+    install_homebrew
+    configure_homebrew
+    install_rust
+    install_neovim
+
+    echo "=== Setup complete! ==="
+}
+
+main "$@"
