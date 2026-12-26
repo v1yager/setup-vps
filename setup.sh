@@ -123,7 +123,8 @@ main() {
   echo "=== Begin setup VPS ==="
 
   install_fish
-  prepare_homebrew() install_homebrew
+  prepare_homebrew
+  install_homebrew
   configure_homebrew
   install_rust
   install_neovim
@@ -132,4 +133,3 @@ main() {
 }
 
 main "$@"
-
