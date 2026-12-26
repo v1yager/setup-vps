@@ -57,10 +57,17 @@ install_fish() {
   FISH_PATH="$(command -v fish)"
 
   if ! grep -Fxq "$FISH_PATH" /etc/shells; then
-    echo "$FISH_PATH" >> /etc/shells
+    echo "$FISH_PATH" >>/etc/shells
   fi
 
   chsh -s "$FISH_PATH" "$USERNAME"
+}
+
+prepare_homebrew() {
+  mkdir -p /home/linuxbrew/.linuxbrew
+
+  chown -R "$USERNAME":"$(id -gn "$USERNAME")" \
+    /home/linuxbrew/.linuxbrew
 }
 
 install_homebrew() {
@@ -113,15 +120,16 @@ install_neovim() {
 }
 
 main() {
-    echo "=== Begin setup VPS ==="
+  echo "=== Begin setup VPS ==="
 
-    install_fish
-    install_homebrew
-    configure_homebrew
-    install_rust
-    install_neovim
+  install_fish
+  prepare_homebrew() install_homebrew
+  configure_homebrew
+  install_rust
+  install_neovim
 
-    echo "=== Setup complete! ==="
+  echo "=== Setup complete! ==="
 }
 
 main "$@"
+
